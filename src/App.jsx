@@ -1,11 +1,12 @@
 import { useState, useEffect, useRef } from "react";
-import { ref, onValue, set } from "firebase/database";
+import { ref, onValue, set, update } from "firebase/database";
 import { db } from "./firebase";
 import { FINE_BY_COUNT, buildMemberStats } from "./lib/dashboardStats";
 import {
   getRestView,
   getWeekAttendance,
   isMemberResting,
+  planRestRollover,
   scheduleRestChange,
   shiftWeekKey,
   weekKeyForKstInstant,
@@ -115,8 +116,10 @@ export default function StudyDashboard() {
   const [rewardDecisions, setRewardDecisions] = useState({});
   const [memberSettings, setMemberSettings] = useState({});
   const [weekRest, setWeekRest] = useState({});
+  const [restMeta, setRestMeta] = useState({});
   const [dbLoaded, setDbLoaded] = useState(false);
-  const loadedRef = useRef({ members: false, weekData: false, rewardDecisions: false, memberSettings: false, weekRest: false });
+  const loadedRef = useRef({ members: false, weekData: false, rewardDecisions: false, memberSettings: false, weekRest: false, restMeta: false });
+  const rolledWeekRef = useRef(null);
 
   const [viewWeek, setViewWeek] = useState(getCurrentWeekKey());
   const [newMember, setNewMember] = useState("");
@@ -155,9 +158,23 @@ export default function StudyDashboard() {
       setWeekRest(snap.val() || {});
       markLoaded("weekRest");
     });
+    const unsubRestMeta = onValue(ref(db, "restMeta"), (snap) => {
+      setRestMeta(snap.val() || {});
+      markLoaded("restMeta");
+    });
 
-    return () => { unsubMembers(); unsubWeekData(); unsubRewardDecisions(); unsubMemberSettings(); unsubWeekRest(); };
+    return () => { unsubMembers(); unsubWeekData(); unsubRewardDecisions(); unsubMemberSettings(); unsubWeekRest(); unsubRestMeta(); };
   }, []);
+
+  // BAND 자동 집계 대신 대시보드가 열릴 때 휴식 예약을 적용하고, 놓친 주차의 휴식 기록도 채운다 (주마다 한 번)
+  useEffect(() => {
+    if (!dbLoaded) return;
+    const currentWeek = getCurrentWeekKey();
+    if (rolledWeekRef.current === currentWeek) return;
+    rolledWeekRef.current = currentWeek;
+    const updates = planRestRollover({ members, memberSettings, lastAppliedWeek: restMeta.lastAppliedWeek, currentWeek });
+    if (updates) update(ref(db), updates);
+  }, [dbLoaded, members, memberSettings, restMeta]);
 
   const settleMonthKey = getMonthKey(settleMonth.year, settleMonth.month);
   const settleWeeks = getWeeksInMonth(settleMonth.year, settleMonth.month);
@@ -852,6 +869,9 @@ export default function StudyDashboard() {
 
         {tab === "members" && (
           <div>
+            <div style={{ fontSize: 12, color: "#64748b", lineHeight: 1.6, marginBottom: 12 }}>
+              휴식·복귀 예약은 다음 주(금요일)부터 적용돼요. 이번 주만 쉬는 경우엔 주차입력에서 💤 미참여로 바꿔 주세요.
+            </div>
             <div style={{ display: "flex", flexDirection: "column", gap: 8, marginBottom: 14 }}>
               {members.length === 0 && (
                 <div style={{ textAlign: "center", padding: "40px 0", color: "#334155" }}>

@@ -4,6 +4,7 @@ import {
   getRestView,
   getWeekAttendance,
   isMemberResting,
+  planRestRollover,
   scheduleRestChange,
   shiftWeekKey,
   weekKeyForKstInstant,
@@ -68,5 +69,62 @@ describe("weekly attendance toggle", () => {
   it("separates an unentered week from a week with posts", () => {
     expect(getWeekAttendance({ resting: false, count: null })).toBe("empty");
     expect(getWeekAttendance({ resting: false, count: 2 })).toBe("counted");
+  });
+});
+
+describe("rest rollover without BAND sync", () => {
+  const members = ["날", "비모", "시안"];
+
+  it("does nothing once the current week is already applied", () => {
+    expect(planRestRollover({ members, memberSettings: { 날: { restActive: true } }, lastAppliedWeek: "2026-12-18", currentWeek: "2026-12-18" })).toBeNull();
+  });
+
+  it("applies only the current week on the first run, including an overdue reservation", () => {
+    const updates = planRestRollover({
+      members,
+      memberSettings: {
+        날: { restActive: true },
+        비모: { restActive: false, pendingRestActive: true, pendingEffectiveWeek: "2026-09-11" },
+        시안: { restActive: false, pendingRestActive: true, pendingEffectiveWeek: "2026-12-25" },
+      },
+      lastAppliedWeek: undefined,
+      currentWeek: "2026-12-18",
+    });
+    expect(updates).toEqual({
+      "weekRest/2026-12-18/날": true,
+      "weekRest/2026-12-18/비모": true,
+      "memberSettings/비모": { restActive: true },
+      "restMeta/lastAppliedWeek": "2026-12-18",
+    });
+  });
+
+  it("backfills weeks nobody opened, switching rest on and off at each reserved week", () => {
+    const updates = planRestRollover({
+      members,
+      memberSettings: {
+        날: { restActive: true, pendingRestActive: false, pendingEffectiveWeek: "2026-12-11" },
+        비모: { restActive: false, pendingRestActive: true, pendingEffectiveWeek: "2026-12-11" },
+      },
+      lastAppliedWeek: "2026-11-27",
+      currentWeek: "2026-12-18",
+    });
+    expect(updates).toEqual({
+      "weekRest/2026-12-04/날": true,
+      "weekRest/2026-12-11/비모": true,
+      "weekRest/2026-12-18/비모": true,
+      "memberSettings/날": { restActive: false },
+      "memberSettings/비모": { restActive: true },
+      "restMeta/lastAppliedWeek": "2026-12-18",
+    });
+  });
+
+  it("never writes 미인증 back over a week, so a toggle made after the rollover stays", () => {
+    const updates = planRestRollover({ members, memberSettings: {}, lastAppliedWeek: "2026-12-11", currentWeek: "2026-12-18" });
+    expect(updates).toEqual({ "restMeta/lastAppliedWeek": "2026-12-18" });
+  });
+
+  it("caps a long gap to the most recent weeks", () => {
+    const updates = planRestRollover({ members: ["날"], memberSettings: { 날: { restActive: true } }, lastAppliedWeek: "2025-01-03", currentWeek: "2026-12-18", maxWeeks: 2 });
+    expect(Object.keys(updates).sort()).toEqual(["restMeta/lastAppliedWeek", "weekRest/2026-12-11/날", "weekRest/2026-12-18/날"]);
   });
 });
