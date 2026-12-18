@@ -50,3 +50,8 @@ export function scheduleRestChange(settings = {}, desired, effectiveWeek) {
 export function isMemberResting(weekRest, weekKey, member) {
   return weekRest?.[weekKey]?.[member] === true;
 }
+
+// 미참여 표시는 게시글 0개 주차에만 의미가 있다. 이후 개수가 바뀌면 표시가 남아 있어도 무시하고 미인증/n회로 본다.
+export function isMemberAbsent(weekAbsent, weekKey, member, count) {
+  return count === 0 && weekAbsent?.[weekKey]?.[member] === true;
+}
