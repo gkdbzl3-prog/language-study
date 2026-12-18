@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   closedWeekForRun,
   getRestView,
+  getWeekAttendance,
   isMemberResting,
   scheduleRestChange,
   shiftWeekKey,
@@ -51,5 +52,21 @@ describe("rest scheduling", () => {
   it("uses the immutable weekly snapshot for historical rest state", () => {
     expect(isMemberResting({ "2026-08-28": { 날: true } }, "2026-08-28", "날")).toBe(true);
     expect(isMemberResting({ "2026-08-28": { 날: true } }, "2026-09-04", "날")).toBe(false);
+  });
+});
+
+describe("weekly attendance toggle", () => {
+  it("treats a rest week as 미참여 whatever count is stored", () => {
+    expect(getWeekAttendance({ resting: true, count: 0 })).toBe("absent");
+    expect(getWeekAttendance({ resting: true, count: null })).toBe("absent");
+  });
+
+  it("treats a zero-count active week as 미인증", () => {
+    expect(getWeekAttendance({ resting: false, count: 0 })).toBe("unverified");
+  });
+
+  it("separates an unentered week from a week with posts", () => {
+    expect(getWeekAttendance({ resting: false, count: null })).toBe("empty");
+    expect(getWeekAttendance({ resting: false, count: 2 })).toBe("counted");
   });
 });

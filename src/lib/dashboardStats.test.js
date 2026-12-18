@@ -26,3 +26,9 @@ it("does not charge for a missing active-week count", () => {
   const [stats] = buildMemberStats({ members: ["날"], weeks: ["2026-08-28"], weekData: {}, weekRest: {} });
   expect(stats).toMatchObject({ fine: 0, bonus: 0, completedWeeks: 0, totalCount: 0, details: [] });
 });
+
+it("drops the fine once a zero-count week is switched to 미참여 (rest)", () => {
+  const input = { members: ["날"], weeks: ["2026-12-18"], weekData: { "2026-12-18": { 날: 0 } } };
+  expect(buildMemberStats({ ...input, weekRest: {} })[0].fine).toBe(1000);
+  expect(buildMemberStats({ ...input, weekRest: { "2026-12-18": { 날: true } } })[0]).toMatchObject({ fine: 0, bonus: 0, details: [] });
+});

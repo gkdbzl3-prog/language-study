@@ -1,9 +1,10 @@
 import { useState, useEffect, useRef } from "react";
 import { ref, onValue, set } from "firebase/database";
 import { db } from "./firebase";
-import { buildMemberStats } from "./lib/dashboardStats";
+import { FINE_BY_COUNT, buildMemberStats } from "./lib/dashboardStats";
 import {
   getRestView,
+  getWeekAttendance,
   isMemberResting,
   scheduleRestChange,
   shiftWeekKey,
@@ -24,6 +25,18 @@ const STATUS = Object.fromEntries(
     return [n, { ...tier, emoji: n < 3 ? "💸" : "👑", text: statusText(n) }];
   })
 );
+
+// 주차입력 토글: 미인증은 0개 벌금, 미참여는 그 주를 휴식으로 처리해 벌금·적립에서 제외
+const REST_STYLE = { color: "#94a3b8", bg: "#334155", border: "#475569" };
+const ATTENDANCE_OPTIONS = [
+  { key: "unverified", emoji: "💸", text: "미인증", style: TIER.fail },
+  { key: "absent", emoji: "💤", text: "미참여", style: REST_STYLE },
+];
+const ATTENDANCE_HINT = {
+  unverified: `벌금 ${FINE_BY_COUNT[0].toLocaleString()}원 부과`,
+  absent: "휴식 처리 · 벌금·적립 제외",
+  empty: "미입력 · 둘 중 선택",
+};
 
 const DAY_LABELS = ["일", "월", "화", "수", "목", "금", "토"];
 
@@ -219,6 +232,20 @@ export default function StudyDashboard() {
   const getCount = (week, member) => weekData[week]?.[member] ?? null;
   const isResting = (week, member) => isMemberResting(weekRest, week, member);
 
+  // 그 주만 미참여(휴식)로 바꾸거나 되돌린다. 멤버 탭의 휴식 예약(다음 주부터)과는 별개로 해당 주 스냅샷만 고친다
+  const setAttendance = (week, member, choice) => {
+    const absent = choice === "absent";
+    setWeekRest((prev) => {
+      const weekMap = { ...(prev[week] || {}) };
+      if (absent) weekMap[member] = true;
+      else delete weekMap[member];
+      return { ...prev, [week]: weekMap };
+    });
+    fbSet(`weekRest/${week}/${member}`, absent ? true : null);
+    if (!absent && getCount(week, member) === null) setCount(week, member, 0);
+    showToast(`✓ ${member} ${absent ? "미참여(휴식)" : "미인증"} 처리`);
+  };
+
   const setRestReservation = (member, desired) => {
     const current = memberSettings[member] || { restActive: false };
     const next = scheduleRestChange(
@@ -330,6 +357,7 @@ export default function StudyDashboard() {
                   const resting = isResting(viewWeek, member);
                   const count = getCount(viewWeek, member);
                   const cfg = !resting && count !== null ? STATUS[count] : null;
+                  const attendance = getWeekAttendance({ resting, count });
                   return (
                     <div key={member} style={{ background: resting ? "#172033" : cfg ? cfg.bg : "#111827", borderRadius: 14, padding: "14px", border: `1px solid ${resting ? "#475569" : cfg ? cfg.border : "#1e293b"}`, transition: "all 0.2s" }}>
                       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
@@ -354,6 +382,22 @@ export default function StudyDashboard() {
                           </div>
                         ))}
                       </div>}
+                      {attendance !== "counted" && (
+                        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, ...(resting ? {} : { marginTop: 10, paddingTop: 10, borderTop: `1px solid ${cfg ? cfg.border : "#1e293b"}` }) }}>
+                          <span style={{ fontSize: 11, color: "#94a3b8" }}>{ATTENDANCE_HINT[attendance]}</span>
+                          <div role="radiogroup" aria-label={`${member} 미인증·미참여`} style={{ display: "flex", background: "#0a0f1e", border: "1px solid #334155", borderRadius: 99, padding: 3, gap: 2, flexShrink: 0 }}>
+                            {ATTENDANCE_OPTIONS.map((opt) => {
+                              const sel = attendance === opt.key;
+                              return (
+                                <button key={opt.key} role="radio" aria-checked={sel} onClick={() => { if (!sel) setAttendance(viewWeek, member, opt.key); }}
+                                  style={{ padding: "6px 12px", borderRadius: 99, border: "none", background: sel ? opt.style.bg : "transparent", color: sel ? opt.style.color : "#64748b", boxShadow: sel ? `inset 0 0 0 1px ${opt.style.border}` : "none", fontSize: 12, fontWeight: sel ? 800 : 500, cursor: sel ? "default" : "pointer", transition: "all 0.15s", fontFamily: "inherit", whiteSpace: "nowrap" }}>
+                                  {opt.emoji} {opt.text}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
                     </div>
                   );
                 })}

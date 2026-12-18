@@ -50,3 +50,10 @@ export function scheduleRestChange(settings = {}, desired, effectiveWeek) {
 export function isMemberResting(weekRest, weekKey, member) {
   return weekRest?.[weekKey]?.[member] === true;
 }
+
+// 주차입력 토글이 다루는 상태. 미참여(휴식)는 그 주 벌금·적립에서 빠지고, 미인증은 게시글 0개로 벌금이 붙는다.
+export function getWeekAttendance({ resting, count }) {
+  if (resting) return "absent";
+  if (count === null || count === undefined) return "empty";
+  return count === 0 ? "unverified" : "counted";
+}
