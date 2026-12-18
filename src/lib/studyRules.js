@@ -57,3 +57,31 @@ export function getWeekAttendance({ resting, count }) {
   if (count === null || count === undefined) return "empty";
   return count === 0 ? "unverified" : "counted";
 }
+
+// BAND 자동 집계 없이 대시보드가 열릴 때 휴식 예약을 적용한다.
+// 마지막으로 적용한 주차 다음 주부터 이번 주까지 순서대로, 적용 시점이 된 예약을 확정하고
+// 휴식 중인 멤버를 그 주 휴식 기록(weekRest)에 남긴다. 처음 실행이면 이번 주만 처리한다.
+// 휴식이 아닌 멤버의 기록은 건드리지 않아 주차입력 토글로 바꾼 값은 유지된다.
+export function planRestRollover({ members, memberSettings = {}, lastAppliedWeek, currentWeek, maxWeeks = 52 }) {
+  if (lastAppliedWeek && lastAppliedWeek >= currentWeek) return null;
+  const earliest = shiftWeekKey(currentWeek, -(maxWeeks - 1));
+  let week = lastAppliedWeek ? shiftWeekKey(lastAppliedWeek, 1) : currentWeek;
+  if (week < earliest) week = earliest;
+
+  const settings = Object.fromEntries(members.map((member) => [member, memberSettings[member] || {}]));
+  const changed = new Set();
+  const updates = {};
+  for (; week <= currentWeek; week = shiftWeekKey(week, 1)) {
+    for (const member of members) {
+      const current = settings[member];
+      if (typeof current.pendingRestActive === "boolean" && current.pendingEffectiveWeek && current.pendingEffectiveWeek <= week) {
+        settings[member] = { restActive: current.pendingRestActive };
+        changed.add(member);
+      }
+      if (settings[member].restActive === true) updates[`weekRest/${week}/${member}`] = true;
+    }
+  }
+  for (const member of changed) updates[`memberSettings/${member}`] = settings[member];
+  updates["restMeta/lastAppliedWeek"] = currentWeek;
+  return updates;
+}
