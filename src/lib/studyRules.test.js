@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   closedWeekForRun,
   getRestView,
-  isMemberAbsent,
+  getWeekAttendance,
   isMemberResting,
   scheduleRestChange,
   shiftWeekKey,
@@ -55,21 +55,18 @@ describe("rest scheduling", () => {
   });
 });
 
-describe("no-show marking", () => {
-  const weekAbsent = { "2026-08-28": { 날: true } };
-
-  it("treats a zero-count week marked absent as 미참여", () => {
-    expect(isMemberAbsent(weekAbsent, "2026-08-28", "날", 0)).toBe(true);
+describe("weekly attendance toggle", () => {
+  it("treats a rest week as 미참여 whatever count is stored", () => {
+    expect(getWeekAttendance({ resting: true, count: 0 })).toBe("absent");
+    expect(getWeekAttendance({ resting: true, count: null })).toBe("absent");
   });
 
-  it("keeps an unmarked zero-count week as 미인증", () => {
-    expect(isMemberAbsent(weekAbsent, "2026-08-28", "비모", 0)).toBe(false);
-    expect(isMemberAbsent(weekAbsent, "2026-09-04", "날", 0)).toBe(false);
-    expect(isMemberAbsent(undefined, "2026-08-28", "날", 0)).toBe(false);
+  it("treats a zero-count active week as 미인증", () => {
+    expect(getWeekAttendance({ resting: false, count: 0 })).toBe("unverified");
   });
 
-  it("ignores a leftover mark once the week has posts or no count", () => {
-    expect(isMemberAbsent(weekAbsent, "2026-08-28", "날", 2)).toBe(false);
-    expect(isMemberAbsent(weekAbsent, "2026-08-28", "날", null)).toBe(false);
+  it("separates an unentered week from a week with posts", () => {
+    expect(getWeekAttendance({ resting: false, count: null })).toBe("empty");
+    expect(getWeekAttendance({ resting: false, count: 2 })).toBe("counted");
   });
 });

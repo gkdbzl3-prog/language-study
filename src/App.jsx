@@ -1,10 +1,10 @@
 import { useState, useEffect, useRef } from "react";
 import { ref, onValue, set } from "firebase/database";
 import { db } from "./firebase";
-import { buildMemberStats } from "./lib/dashboardStats";
+import { FINE_BY_COUNT, buildMemberStats } from "./lib/dashboardStats";
 import {
   getRestView,
-  isMemberAbsent,
+  getWeekAttendance,
   isMemberResting,
   scheduleRestChange,
   shiftWeekKey,
@@ -26,8 +26,17 @@ const STATUS = Object.fromEntries(
   })
 );
 
-// 게시글 0개 주차 중 '미참여'로 토글한 경우의 표시. 벌금·누적액 계산은 미인증과 같다
-const ABSENT = { color: "#a78bfa", bg: "#2e1065", border: "#5b21b6", emoji: "🚫", text: "미참여" };
+// 주차입력 토글: 미인증은 0개 벌금, 미참여는 그 주를 휴식으로 처리해 벌금·적립에서 제외
+const REST_STYLE = { color: "#94a3b8", bg: "#334155", border: "#475569" };
+const ATTENDANCE_OPTIONS = [
+  { key: "unverified", emoji: "💸", text: "미인증", style: TIER.fail },
+  { key: "absent", emoji: "💤", text: "미참여", style: REST_STYLE },
+];
+const ATTENDANCE_HINT = {
+  unverified: `벌금 ${FINE_BY_COUNT[0].toLocaleString()}원 부과`,
+  absent: "휴식 처리 · 벌금·적립 제외",
+  empty: "미입력 · 둘 중 선택",
+};
 
 const DAY_LABELS = ["일", "월", "화", "수", "목", "금", "토"];
 
@@ -106,9 +115,8 @@ export default function StudyDashboard() {
   const [rewardDecisions, setRewardDecisions] = useState({});
   const [memberSettings, setMemberSettings] = useState({});
   const [weekRest, setWeekRest] = useState({});
-  const [weekAbsent, setWeekAbsent] = useState({});
   const [dbLoaded, setDbLoaded] = useState(false);
-  const loadedRef = useRef({ members: false, weekData: false, rewardDecisions: false, memberSettings: false, weekRest: false, weekAbsent: false });
+  const loadedRef = useRef({ members: false, weekData: false, rewardDecisions: false, memberSettings: false, weekRest: false });
 
   const [viewWeek, setViewWeek] = useState(getCurrentWeekKey());
   const [newMember, setNewMember] = useState("");
@@ -147,12 +155,8 @@ export default function StudyDashboard() {
       setWeekRest(snap.val() || {});
       markLoaded("weekRest");
     });
-    const unsubWeekAbsent = onValue(ref(db, "weekAbsent"), (snap) => {
-      setWeekAbsent(snap.val() || {});
-      markLoaded("weekAbsent");
-    });
 
-    return () => { unsubMembers(); unsubWeekData(); unsubRewardDecisions(); unsubMemberSettings(); unsubWeekRest(); unsubWeekAbsent(); };
+    return () => { unsubMembers(); unsubWeekData(); unsubRewardDecisions(); unsubMemberSettings(); unsubWeekRest(); };
   }, []);
 
   const settleMonthKey = getMonthKey(settleMonth.year, settleMonth.month);
@@ -227,22 +231,19 @@ export default function StudyDashboard() {
 
   const getCount = (week, member) => weekData[week]?.[member] ?? null;
   const isResting = (week, member) => isMemberResting(weekRest, week, member);
-  const isAbsent = (week, member) => isMemberAbsent(weekAbsent, week, member, getCount(week, member));
-  // 휴식이 아닌 주차의 표시 설정. 미입력이면 null, 0개면 토글에 따라 미인증/미참여
-  const getStatusCfg = (week, member) => {
-    const count = getCount(week, member);
-    if (count === null) return null;
-    return isAbsent(week, member) ? ABSENT : STATUS[count];
-  };
 
-  const setAbsent = (week, member, absent) => {
-    setWeekAbsent((prev) => {
+  // 그 주만 미참여(휴식)로 바꾸거나 되돌린다. 멤버 탭의 휴식 예약(다음 주부터)과는 별개로 해당 주 스냅샷만 고친다
+  const setAttendance = (week, member, choice) => {
+    const absent = choice === "absent";
+    setWeekRest((prev) => {
       const weekMap = { ...(prev[week] || {}) };
       if (absent) weekMap[member] = true;
       else delete weekMap[member];
       return { ...prev, [week]: weekMap };
     });
-    fbSet(`weekAbsent/${week}/${member}`, absent ? true : null);
+    fbSet(`weekRest/${week}/${member}`, absent ? true : null);
+    if (!absent && getCount(week, member) === null) setCount(week, member, 0);
+    showToast(`✓ ${member} ${absent ? "미참여(휴식)" : "미인증"} 처리`);
   };
 
   const setRestReservation = (member, desired) => {
@@ -355,8 +356,8 @@ export default function StudyDashboard() {
                 {members.map((member) => {
                   const resting = isResting(viewWeek, member);
                   const count = getCount(viewWeek, member);
-                  const absent = isAbsent(viewWeek, member);
-                  const cfg = resting ? null : getStatusCfg(viewWeek, member);
+                  const cfg = !resting && count !== null ? STATUS[count] : null;
+                  const attendance = getWeekAttendance({ resting, count });
                   return (
                     <div key={member} style={{ background: resting ? "#172033" : cfg ? cfg.bg : "#111827", borderRadius: 14, padding: "14px", border: `1px solid ${resting ? "#475569" : cfg ? cfg.border : "#1e293b"}`, transition: "all 0.2s" }}>
                       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
@@ -369,7 +370,7 @@ export default function StudyDashboard() {
                         {[[0, 1, 2, 3, 4], [5, 6, 7, 8, 9], [10, 11, 12, 13, 14]].map((row, ri) => (
                           <div key={ri} style={{ display: "flex", gap: 7 }}>
                             {row.map((n) => {
-                              const s = n === 0 && absent ? ABSENT : STATUS[n];
+                              const s = STATUS[n];
                               const sel = count === n;
                               return (
                                 <button key={n} onClick={() => setCount(viewWeek, member, n)}
@@ -381,15 +382,15 @@ export default function StudyDashboard() {
                           </div>
                         ))}
                       </div>}
-                      {!resting && count === 0 && (
-                        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, marginTop: 10, paddingTop: 10, borderTop: `1px solid ${cfg.border}` }}>
-                          <span style={{ fontSize: 12, color: "#94a3b8" }}>0개 구분</span>
-                          <div role="radiogroup" aria-label={`${member} 0개 구분`} style={{ display: "flex", background: "#0a0f1e", border: "1px solid #334155", borderRadius: 99, padding: 3, gap: 2 }}>
-                            {[[false, STATUS[0]], [true, ABSENT]].map(([value, opt]) => {
-                              const sel = absent === value;
+                      {attendance !== "counted" && (
+                        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, ...(resting ? {} : { marginTop: 10, paddingTop: 10, borderTop: `1px solid ${cfg ? cfg.border : "#1e293b"}` }) }}>
+                          <span style={{ fontSize: 11, color: "#94a3b8" }}>{ATTENDANCE_HINT[attendance]}</span>
+                          <div role="radiogroup" aria-label={`${member} 미인증·미참여`} style={{ display: "flex", background: "#0a0f1e", border: "1px solid #334155", borderRadius: 99, padding: 3, gap: 2, flexShrink: 0 }}>
+                            {ATTENDANCE_OPTIONS.map((opt) => {
+                              const sel = attendance === opt.key;
                               return (
-                                <button key={opt.text} role="radio" aria-checked={sel} onClick={() => { if (!sel) setAbsent(viewWeek, member, value); }}
-                                  style={{ padding: "6px 12px", borderRadius: 99, border: "none", background: sel ? opt.bg : "transparent", color: sel ? opt.color : "#64748b", boxShadow: sel ? `inset 0 0 0 1px ${opt.border}` : "none", fontSize: 12, fontWeight: sel ? 800 : 500, cursor: sel ? "default" : "pointer", transition: "all 0.15s", fontFamily: "inherit", whiteSpace: "nowrap" }}>
+                                <button key={opt.key} role="radio" aria-checked={sel} onClick={() => { if (!sel) setAttendance(viewWeek, member, opt.key); }}
+                                  style={{ padding: "6px 12px", borderRadius: 99, border: "none", background: sel ? opt.style.bg : "transparent", color: sel ? opt.style.color : "#64748b", boxShadow: sel ? `inset 0 0 0 1px ${opt.style.border}` : "none", fontSize: 12, fontWeight: sel ? 800 : 500, cursor: sel ? "default" : "pointer", transition: "all 0.15s", fontFamily: "inherit", whiteSpace: "nowrap" }}>
                                   {opt.emoji} {opt.text}
                                 </button>
                               );
@@ -421,10 +422,6 @@ export default function StudyDashboard() {
               <div style={{ display: "flex", alignItems: "center", gap: 5, background: "#111827", borderRadius: 8, padding: "5px 10px", border: "1px solid #1e293b" }}>
                 <div style={{ width: 14, height: 14, borderRadius: 3, background: "#1e293b", border: "1px solid #334155" }} />
                 <span style={{ fontSize: 12, color: "#475569" }}>미입력</span>
-              </div>
-              <div style={{ display: "flex", alignItems: "center", gap: 5, background: ABSENT.bg, borderRadius: 8, padding: "5px 10px", border: `1px solid ${ABSENT.border}` }}>
-                <span style={{ fontSize: 14 }}>{ABSENT.emoji}</span>
-                <span style={{ fontSize: 12, color: ABSENT.color, fontWeight: 600 }}>{ABSENT.text}</span>
               </div>
               <div style={{ display: "flex", alignItems: "center", gap: 5, background: "#172033", borderRadius: 8, padding: "5px 10px", border: "1px solid #475569" }}>
                 <span style={{ fontSize: 14 }}>💤</span>
@@ -461,7 +458,8 @@ export default function StudyDashboard() {
                         <td style={{ padding: "5px 10px", fontSize: 13, fontWeight: 600, color: "#cbd5e1", whiteSpace: "nowrap" }}>{member}</td>
                         {heatmapWeeks.map((w) => {
                           const resting = isResting(w, member);
-                          const s = resting ? null : getStatusCfg(w, member);
+                          const c = getCount(w, member);
+                          const s = !resting && c !== null ? STATUS[c] : null;
                           const isCur = w === getCurrentWeekKey();
                           return (
                             <td key={w} style={{ padding: "3px", textAlign: "center" }}>
@@ -486,19 +484,15 @@ export default function StudyDashboard() {
             {members.length > 0 && (
               <div style={{ marginTop: 20, background: "#111827", borderRadius: 14, padding: 16, border: "1px solid #1e293b" }}>
                 <div style={{ fontSize: 12, color: "#64748b", marginBottom: 12 }}>이번 주 요약</div>
-                <div style={{ display: "grid", gridTemplateColumns: "repeat(4,1fr)", gap: 8 }}>
-                  {[14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0, "absent"].map(n => {
-                    const week = getCurrentWeekKey();
-                    const isAbsentTile = n === "absent";
-                    const s = isAbsentTile ? ABSENT : STATUS[n];
-                    const cnt = members.filter(m => !isResting(week, m) && (isAbsentTile
-                      ? isAbsent(week, m)
-                      : getCount(week, m) === n && !isAbsent(week, m))).length;
+                <div style={{ display: "grid", gridTemplateColumns: "repeat(5,1fr)", gap: 8 }}>
+                  {[14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0].map(n => {
+                    const s = STATUS[n];
+                    const cnt = members.filter(m => !isResting(getCurrentWeekKey(), m) && getCount(getCurrentWeekKey(), m) === n).length;
                     return (
                       <div key={n} style={{ textAlign: "center", background: s.bg, border: `1px solid ${s.border}`, borderRadius: 12, padding: "10px 4px" }}>
                         <div style={{ fontSize: 18 }}>{s.emoji}</div>
                         <div style={{ fontSize: 20, fontWeight: 900, color: s.color }}>{cnt}</div>
-                        <div style={{ fontSize: 10, color: s.color, opacity: 0.8 }}>{isAbsentTile ? ABSENT.text : n === 0 ? "0개 · 미인증" : `${n}개`}</div>
+                        <div style={{ fontSize: 10, color: s.color, opacity: 0.8 }}>{n}개</div>
                       </div>
                     );
                   })}
@@ -655,11 +649,10 @@ export default function StudyDashboard() {
                       </div>
                       <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
                         {details.map(({ week, count, fine: wf }) => {
-                          const absentWeek = isAbsent(week, member);
-                          const s = absentWeek ? ABSENT : STATUS[count];
+                          const s = STATUS[count];
                           const friday = weekKeyToFriday(week);
                           const label = `${friday.getMonth() + 1}/${friday.getDate()}`;
-                          const tip = `${label} 주 · 게시글 ${count}개${absentWeek ? " · 미참여" : ""}${wf > 0 ? ` · 벌금 ${wf.toLocaleString()}원` : " · 벌금 없음"}`;
+                          const tip = `${label} 주 · 게시글 ${count}개${wf > 0 ? ` · 벌금 ${wf.toLocaleString()}원` : " · 벌금 없음"}`;
                           return (
                             <div key={week} title={tip} style={{ display: "flex", alignItems: "center", gap: 4, background: s.bg, border: `1px solid ${s.border}`, borderRadius: 8, padding: "4px 8px", fontSize: 11, cursor: "help" }}>
                               <span style={{ color: "#64748b" }}>{label}</span>
@@ -845,7 +838,6 @@ export default function StudyDashboard() {
                           if (isResting(week, m)) return <div key={m} style={{ background: "#172033", border: "1px solid #475569", borderRadius: 8, padding: "4px 9px", fontSize: 12, color: "#94a3b8", fontWeight: 600 }}>{m} 💤휴식</div>;
                           const c = getCount(week, m);
                           if (c === null) return <div key={m} style={{ background: "#1e293b", border: "1px solid #334155", borderRadius: 8, padding: "4px 9px", fontSize: 12, color: "#475569" }}>{m} · -</div>;
-                          if (isAbsent(week, m)) return <div key={m} style={{ background: ABSENT.bg, border: `1px solid ${ABSENT.border}`, borderRadius: 8, padding: "4px 9px", fontSize: 12, color: ABSENT.color, fontWeight: 600 }}>{m} {ABSENT.emoji}{ABSENT.text}</div>;
                           const s = STATUS[c];
                           return <div key={m} style={{ background: s.bg, border: `1px solid ${s.border}`, borderRadius: 8, padding: "4px 9px", fontSize: 12, color: s.color, fontWeight: 600 }}>{m} {s.emoji}{c}</div>;
                         })}

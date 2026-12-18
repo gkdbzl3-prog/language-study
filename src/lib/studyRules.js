@@ -51,7 +51,9 @@ export function isMemberResting(weekRest, weekKey, member) {
   return weekRest?.[weekKey]?.[member] === true;
 }
 
-// 미참여 표시는 게시글 0개 주차에만 의미가 있다. 이후 개수가 바뀌면 표시가 남아 있어도 무시하고 미인증/n회로 본다.
-export function isMemberAbsent(weekAbsent, weekKey, member, count) {
-  return count === 0 && weekAbsent?.[weekKey]?.[member] === true;
+// 주차입력 토글이 다루는 상태. 미참여(휴식)는 그 주 벌금·적립에서 빠지고, 미인증은 게시글 0개로 벌금이 붙는다.
+export function getWeekAttendance({ resting, count }) {
+  if (resting) return "absent";
+  if (count === null || count === undefined) return "empty";
+  return count === 0 ? "unverified" : "counted";
 }

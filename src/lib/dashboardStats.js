@@ -1,4 +1,4 @@
-const FINE_BY_COUNT = { 0: 1000, 1: 700, 2: 400 };
+export const FINE_BY_COUNT = { 0: 1000, 1: 700, 2: 400 };
 const BASE_BONUS = 800;
 
 export function buildMemberStats({ members, weeks, weekData, weekRest }) {
