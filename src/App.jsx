@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef } from "react";
 import { ref, onValue, set, update } from "firebase/database";
 import { db } from "./firebase";
-import { FINE_BY_COUNT, buildMemberStats } from "./lib/dashboardStats";
+import { FINE_BY_COUNT, buildMemberStats, isPrizeExcluded, settleMonthlyPrizes } from "./lib/dashboardStats";
 import {
   getRestView,
   getWeekAttendance,
@@ -275,6 +275,15 @@ export default function StudyDashboard() {
     showToast(desired === null ? `✓ ${member} 예약 취소됨` : `✓ ${member} ${desired ? "휴식" : "복귀"} 예약됨`);
   };
 
+  // 멤버 탭의 상금 제외 토글: 켜면 그 멤버의 누적액은 지급하지 않고 상금 받는 다른 멤버에게 비례 분배한다
+  const togglePrizeExcluded = (member) => {
+    const nextExcluded = !isPrizeExcluded(member, memberSettings);
+    const next = { ...(memberSettings[member] || {}), excludeReward: nextExcluded };
+    setMemberSettings((settings) => ({ ...settings, [member]: next }));
+    fbSet(`memberSettings/${member}`, next);
+    showToast(`✓ ${member} 상금 ${nextExcluded ? "제외" : "지급"}로 변경`);
+  };
+
   const allWeeks = Array.from(new Set([
     getCurrentWeekKey(),
     ...Object.keys(weekData).filter((w) => Object.keys(weekData[w] || {}).length > 0),
@@ -526,19 +535,23 @@ export default function StudyDashboard() {
           const totalPool = totalFine + totalBonus;
           // 2026년 5월부터: 순위(1·2등) 없이 각자 정산 누적액(적립금-벌금)을 지급
           const useNewSettle = settleMonthKey >= "2026-05";
+          // 상금 제외 멤버(기본 날)의 누적액은 지급하지 않고, 상금 받는 다른 멤버에게 비례(100원 단위)로 분배
+          const prizeSettlement = useNewSettle ? settleMonthlyPrizes(memberStats, memberSettings) : null;
           // 5월부터: 누적액(적립금) = 기본 상금 + 게시글 수 상금. 멤버별로 수령/이월 선택
           const payoutMonthDecisions = rewardDecisions[settleMonthKey] || {};
           const payoutByMember = {};
           // 벌금은 매주 따로 걷으므로 월 정산 지급은 누적액(bonus)만 대상
           memberStats.forEach(({ member, fine, bonus }) => {
+            const prize = prizeSettlement?.byMember[member];
+            const payable = prize ? prize.bonus : bonus;
             const slotKey = `payout_${member}`;
             const stored = payoutMonthDecisions[slotKey];
             const sameMember = stored?.member === member;
             const status = sameMember ? (stored?.status || null) : null;
             const consumedCarryover = sameMember ? sanitizeAmount(stored?.consumedCarryover) : 0;
-            const currentCarry = status === "carry" ? bonus : 0;
+            const currentCarry = status === "carry" ? payable : 0;
             const previousCarryover = Math.max((carryoverTotals[member] || 0) - currentCarry, 0);
-            payoutByMember[member] = { member, fine, bonus, slotKey, status, consumedCarryover, previousCarryover };
+            payoutByMember[member] = { member, fine, bonus: payable, slotKey, status, consumedCarryover, previousCarryover, prize };
           });
           const savePayoutDecision = (row, status) => {
             updateRewardDecision(settleMonthKey, row.slotKey, status === "paid"
@@ -640,17 +653,42 @@ export default function StudyDashboard() {
                   )}
                 </div>
 
+                {/* 상금 제외·재분배 내역 */}
+                {prizeSettlement && prizeSettlement.pool > 0 && (
+                  <div style={{ background: "#0a0f1e", border: "1px solid #334155", borderRadius: 12, padding: "10px 12px", marginBottom: 16 }}>
+                    <div style={{ fontSize: 12, color: "#e2e8f0", fontWeight: 700, marginBottom: 6 }}>🔁 상금 재분배</div>
+                    <div style={{ fontSize: 12, color: "#cbd5e1", lineHeight: 1.7 }}>
+                      {prizeSettlement.excluded.map(({ member, amount }) => `${member} ${amount.toLocaleString()}원`).join(" · ")} 제외 →{" "}
+                      {prizeSettlement.receipts.length > 0
+                        ? prizeSettlement.receipts.map(({ member, amount }) => `${member} +${amount.toLocaleString()}원`).join(" · ")
+                        : "받을 상금자 없음"}
+                    </div>
+                    {prizeSettlement.undistributed > 0 && (
+                      <div style={{ fontSize: 11, color: "#f59e0b", marginTop: 4, fontWeight: 600 }}>
+                        {prizeSettlement.receipts.length === 0
+                          ? `분배받을 상금자가 없어 ${prizeSettlement.undistributed.toLocaleString()}원은 분배되지 않았어요`
+                          : `${prizeSettlement.undistributed.toLocaleString()}원은 100원 단위로 나누지 못해 남았어요`}
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 {/* 멤버별 내역 */}
                 {memberStats.map(({ member, fine, bonus, details }) => {
                   const payout = payoutByMember[member];
+                  const prize = prizeSettlement?.byMember[member];
+                  const displayBonus = payout ? payout.bonus : bonus;
+                  const excludeBadge = Boolean(prize?.excluded && prize.rawBonus > 0);
                   return (
                     <div key={member} style={{ marginBottom: 10, background: "#0a0f1e", borderRadius: 12, padding: "12px", border: "1px solid #1e293b" }}>
-                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: excludeBadge || prize?.received > 0 ? 4 : 8 }}>
                         <span style={{ fontWeight: 700, fontSize: 14 }}>{member}</span>
                         <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-                          {bonus > 0 && (
+                          {excludeBadge ? (
+                            <span title="이 멤버의 누적액은 본인에게 지급하지 않고 상금 받는 다른 멤버에게 분배" style={{ fontSize: 12, fontWeight: 800, color: "#fbbf24", background: "#431407", border: "1px solid #92400e", borderRadius: 99, padding: "2px 9px", cursor: "help" }}>상금 제외</span>
+                          ) : displayBonus > 0 && (
                             <span title="누적액 = 기본 상금 + 게시글 수 상금" style={{ fontSize: 13, fontWeight: 900, color: "#22c55e", cursor: "help" }}>
-                              {useNewSettle ? "" : "+"}{bonus.toLocaleString()}원
+                              {useNewSettle ? "" : "+"}{displayBonus.toLocaleString()}원
                             </span>
                           )}
                           {fine > 0 ? (
@@ -664,6 +702,17 @@ export default function StudyDashboard() {
                           )}
                         </div>
                       </div>
+                      {useNewSettle && prize && excludeBadge && (
+                        <div style={{ fontSize: 11, color: "#fbbf24", fontWeight: 700, marginBottom: 8 }}>
+                          상금 {prize.rawBonus.toLocaleString()}원 재분배 → 상금 받는 멤버에게 비례 분배
+                        </div>
+                      )}
+                      {useNewSettle && prize && !prize.excluded && prize.received > 0 && (
+                        <div title={`원래 누적액 ${prize.rawBonus.toLocaleString()}원 + 분배 ${prize.received.toLocaleString()}원`} style={{ fontSize: 11, color: "#a5b4fc", fontWeight: 700, marginBottom: 8, cursor: "help" }}>
+                          분배 +{prize.received.toLocaleString()}원 포함 · 원래 {prize.rawBonus.toLocaleString()}원
+                        </div>
+                      )}
+                      {!(useNewSettle && prize && (excludeBadge || prize.received > 0)) && <div style={{ height: 4 }} />}
                       <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
                         {details.map(({ week, count, fine: wf }) => {
                           const s = STATUS[count];
@@ -680,10 +729,10 @@ export default function StudyDashboard() {
                         })}
                       </div>
 
-                      {useNewSettle && payout && bonus > 0 && (
+                      {useNewSettle && payout && displayBonus > 0 && (
                         <div style={{ marginTop: 10, paddingTop: 10, borderTop: "1px solid #1e293b" }}>
                           <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-                            <span style={{ fontSize: 11, color: "#94a3b8" }} title="이번 달 받을 누적액 (벌금은 매주 별도)">받을 누적액 <b style={{ color: "#22c55e" }}>{bonus.toLocaleString()}원</b></span>
+                            <span style={{ fontSize: 11, color: "#94a3b8" }} title="이번 달 받을 누적액 (벌금은 매주 별도)">받을 누적액 <b style={{ color: "#22c55e" }}>{displayBonus.toLocaleString()}원</b></span>
                             <div style={{ display: "flex", gap: 6 }}>
                               <button onClick={() => savePayoutDecision(payout, "paid")}
                                 style={{ padding: "6px 12px", borderRadius: 8, border: payout.status === "paid" ? "1px solid #14532d" : "1px solid #1e293b", background: payout.status === "paid" ? "#052e16" : "#0f172a", color: payout.status === "paid" ? "#22c55e" : "#94a3b8", fontSize: 12, fontWeight: 800, cursor: "pointer", fontFamily: "inherit" }}>
@@ -704,6 +753,11 @@ export default function StudyDashboard() {
                                   : `기존 이월 누계 ${payout.previousCarryover.toLocaleString()}원`}
                             </div>
                           )}
+                        </div>
+                      )}
+                      {useNewSettle && payout && displayBonus <= 0 && excludeBadge && (
+                        <div style={{ marginTop: 10, paddingTop: 10, borderTop: "1px solid #1e293b", fontSize: 11, color: "#64748b", fontWeight: 600 }}>
+                          수령·이월 없음 · 상금 제외
                         </div>
                       )}
                     </div>
@@ -870,7 +924,8 @@ export default function StudyDashboard() {
         {tab === "members" && (
           <div>
             <div style={{ fontSize: 12, color: "#64748b", lineHeight: 1.6, marginBottom: 12 }}>
-              휴식·복귀 예약은 다음 주(금요일)부터 적용돼요. 이번 주만 쉬는 경우엔 주차입력에서 💤 미참여로 바꿔 주세요.
+              휴식·복귀 예약은 다음 주(금요일)부터 적용돼요. 이번 주만 쉬는 경우엔 주차입력에서 💤 미참여로 바꿔 주세요.<br />
+              💰 상금 제외를 켜면 그 멤버의 누적액은 지급하지 않고, 상금을 받는 다른 멤버들에게 비율대로 100원 단위로 분배돼요.
             </div>
             <div style={{ display: "flex", flexDirection: "column", gap: 8, marginBottom: 14 }}>
               {members.length === 0 && (
@@ -881,6 +936,7 @@ export default function StudyDashboard() {
               )}
               {members.map((m) => {
                 const restView = getRestView(memberSettings[m]);
+                const prizeExcluded = isPrizeExcluded(m, memberSettings);
                 const view = {
                   active: { text: "활동 중", action: "휴식 예약", desired: true, color: "#22c55e" },
                   "pending-rest": { text: "다음 주부터 휴식", action: "예약 취소", desired: null, color: "#f59e0b" },
@@ -900,6 +956,16 @@ export default function StudyDashboard() {
                         <button onClick={() => removeMember(m)}
                           style={{ background: "#3f0f0f", border: "1px solid #7f1d1d", borderRadius: 8, color: "#f87171", padding: "6px 10px", cursor: "pointer", fontSize: 12, fontFamily: "inherit" }}>삭제</button>
                       </div>
+                    </div>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, marginTop: 10, paddingTop: 10, borderTop: "1px solid #1e293b" }}>
+                      <div>
+                        <div style={{ fontSize: 12, color: prizeExcluded ? "#fbbf24" : "#64748b", fontWeight: 700 }}>💰 상금 {prizeExcluded ? "제외" : "지급"}</div>
+                        <div style={{ fontSize: 10, color: "#475569", marginTop: 2 }}>{prizeExcluded ? "누적액을 지급하지 않고 다른 상금자에게 분배" : "누적액을 본인 상금으로 지급"}</div>
+                      </div>
+                      <button role="switch" aria-checked={prizeExcluded} aria-label={`${m} 상금 제외`} onClick={() => togglePrizeExcluded(m)}
+                        style={{ position: "relative", width: 46, height: 26, borderRadius: 99, border: `1px solid ${prizeExcluded ? "#f59e0b" : "#334155"}`, background: prizeExcluded ? "#431407" : "#0f172a", cursor: "pointer", padding: 0, flexShrink: 0, transition: "all 0.15s" }}>
+                        <span style={{ position: "absolute", top: 2, left: prizeExcluded ? 22 : 2, width: 20, height: 20, borderRadius: 99, background: prizeExcluded ? "#fbbf24" : "#64748b", transition: "left 0.15s" }} />
+                      </button>
                     </div>
                   </div>
                 );

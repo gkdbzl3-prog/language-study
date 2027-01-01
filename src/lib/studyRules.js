@@ -38,7 +38,9 @@ export function getRestView(settings = {}) {
 }
 
 export function scheduleRestChange(settings = {}, desired, effectiveWeek) {
-  const confirmed = { restActive: settings.restActive === true };
+  // 휴식 예약을 바꿔도 상금 제외 같은 다른 멤버 설정은 그대로 둔다.
+  const { pendingRestActive, pendingEffectiveWeek, ...rest } = settings;
+  const confirmed = { ...rest, restActive: settings.restActive === true };
   if (typeof desired !== "boolean") return confirmed;
   return {
     ...confirmed,
@@ -75,7 +77,9 @@ export function planRestRollover({ members, memberSettings = {}, lastAppliedWeek
     for (const member of members) {
       const current = settings[member];
       if (typeof current.pendingRestActive === "boolean" && current.pendingEffectiveWeek && current.pendingEffectiveWeek <= week) {
-        settings[member] = { restActive: current.pendingRestActive };
+        // 예약을 확정하면서 예약 필드만 지우고 상금 제외 같은 다른 설정은 남긴다.
+        const { pendingRestActive: _pending, pendingEffectiveWeek: _week, ...rest } = current;
+        settings[member] = { ...rest, restActive: current.pendingRestActive };
         changed.add(member);
       }
       if (settings[member].restActive === true) updates[`weekRest/${week}/${member}`] = true;

@@ -50,6 +50,23 @@ describe("rest scheduling", () => {
     expect(scheduleRestChange({ restActive: true, pendingRestActive: false, pendingEffectiveWeek: "2026-09-04" }, null, null)).toEqual({ restActive: true });
   });
 
+  it("keeps the prize exclusion flag when a rest reservation is scheduled or cancelled", () => {
+    const scheduled = scheduleRestChange({ restActive: false, excludeReward: true }, true, "2026-09-04");
+    expect(scheduled).toEqual({ restActive: false, excludeReward: true, pendingRestActive: true, pendingEffectiveWeek: "2026-09-04" });
+    expect(scheduleRestChange(scheduled, null, null)).toEqual({ restActive: false, excludeReward: true });
+  });
+
+  it("keeps the prize exclusion flag when a reserved rest is confirmed by rollover", () => {
+    const updates = planRestRollover({
+      members: ["날", "비모", "시안"],
+      memberSettings: { 날: { restActive: false, excludeReward: false, pendingRestActive: true, pendingEffectiveWeek: "2026-12-18" } },
+      lastAppliedWeek: "2026-12-11",
+      currentWeek: "2026-12-18",
+    });
+    expect(updates["memberSettings/날"]).toEqual({ restActive: true, excludeReward: false });
+    expect(updates["weekRest/2026-12-18/날"]).toBe(true);
+  });
+
   it("uses the immutable weekly snapshot for historical rest state", () => {
     expect(isMemberResting({ "2026-08-28": { 날: true } }, "2026-08-28", "날")).toBe(true);
     expect(isMemberResting({ "2026-08-28": { 날: true } }, "2026-09-04", "날")).toBe(false);
