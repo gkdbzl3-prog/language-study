@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef } from "react";
 import { ref, onValue, set, update } from "firebase/database";
 import { db } from "./firebase";
-import { FINE_BY_COUNT, buildMemberStats, isPrizeExcluded, settleMonthlyPrizes } from "./lib/dashboardStats";
+import { FINE_BY_COUNT, buildMemberStats, isPrizeExcluded, settleMonthlyPrizes, RANK_BONUS_LABELS, RANK_BONUS_START_MONTH } from "./lib/dashboardStats";
 import {
   getRestView,
   getWeekAttendance,
@@ -536,7 +536,10 @@ export default function StudyDashboard() {
           // 2026년 5월부터: 순위(1·2등) 없이 각자 정산 누적액(적립금-벌금)을 지급
           const useNewSettle = settleMonthKey >= "2026-05";
           // 상금 제외 멤버(기본 날)의 누적액은 지급하지 않고, 상금 받는 다른 멤버에게 비례(100원 단위)로 분배
-          const prizeSettlement = useNewSettle ? settleMonthlyPrizes(memberStats, memberSettings) : null;
+          // 2027-01부터는 게시글 수 상위 3명에게 순위 보너스를 위에 더한다 (이전 달은 그대로)
+          const prizeSettlement = useNewSettle ? settleMonthlyPrizes(memberStats, memberSettings, settleMonthKey) : null;
+          const rankBonus = prizeSettlement?.rankBonus || { applied: false, byMember: {}, entries: [], total: 0 };
+          const totalBonusDisplay = totalBonus + (prizeSettlement?.rankBonusTotal || 0);
           // 5월부터: 누적액(적립금) = 기본 상금 + 게시글 수 상금. 멤버별로 수령/이월 선택
           const payoutMonthDecisions = rewardDecisions[settleMonthKey] || {};
           const payoutByMember = {};
@@ -643,7 +646,7 @@ export default function StudyDashboard() {
                   </div>
                   <div style={{ textAlign: "center", background: "#052e16", border: "1px solid #14532d", borderRadius: 12, padding: "12px 4px" }}>
                     <div style={{ fontSize: 11, color: "#4ade80", marginBottom: 4 }}>{useNewSettle ? "누적액 합계" : "완료 적립금"}</div>
-                    <div style={{ fontSize: 18, fontWeight: 900, color: "#22c55e" }}>{totalBonus.toLocaleString()}원</div>
+                    <div style={{ fontSize: 18, fontWeight: 900, color: "#22c55e" }}>{totalBonusDisplay.toLocaleString()}원</div>
                   </div>
                   {!useNewSettle && (
                     <div style={{ textAlign: "center", background: "#1e1b4b", border: "1px solid #3730a3", borderRadius: 12, padding: "12px 4px" }}>
@@ -673,17 +676,38 @@ export default function StudyDashboard() {
                   </div>
                 )}
 
+                {/* 2027-01부터: 순위 보너스 요약 */}
+                {rankBonus.applied && (
+                  <div style={{ background: "#0a0f1e", border: "1px solid #334155", borderRadius: 12, padding: "10px 12px", marginBottom: 16 }}>
+                    <div style={{ fontSize: 12, color: "#e2e8f0", fontWeight: 700, marginBottom: 6 }}>
+                      🏆 1~3위 보너스 <span style={{ fontWeight: 500, color: "#64748b" }}>({RANK_BONUS_START_MONTH}부터 · 벌금·재분배와 별도)</span>
+                    </div>
+                    <div style={{ fontSize: 12, color: "#cbd5e1", lineHeight: 1.7 }}>
+                      {rankBonus.entries.length > 0
+                        ? rankBonus.entries.map((entry) => `${RANK_BONUS_LABELS[entry.rank - 1]} ${entry.member} +${entry.amount.toLocaleString()}원`).join(" · ")
+                        : "게시글이 있는 멤버가 없어 지급할 순위 보너스가 없어요"}
+                    </div>
+                  </div>
+                )}
+
                 {/* 멤버별 내역 */}
                 {memberStats.map(({ member, fine, bonus, details }) => {
                   const payout = payoutByMember[member];
                   const prize = prizeSettlement?.byMember[member];
                   const displayBonus = payout ? payout.bonus : bonus;
                   const excludeBadge = Boolean(prize?.excluded && prize.rawBonus > 0);
+                  const rankBadge = Boolean(prize && !prize.excluded && prize.rankBonus > 0);
+                  const detailLine = excludeBadge || prize?.received > 0 || rankBadge;
                   return (
                     <div key={member} style={{ marginBottom: 10, background: "#0a0f1e", borderRadius: 12, padding: "12px", border: "1px solid #1e293b" }}>
-                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: excludeBadge || prize?.received > 0 ? 4 : 8 }}>
+                      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: detailLine ? 4 : 8 }}>
                         <span style={{ fontWeight: 700, fontSize: 14 }}>{member}</span>
-                        <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                        <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", justifyContent: "flex-end" }}>
+                          {rankBadge && (
+                            <span title={`이번 달 게시글 ${rankBonus.entries.find((entry) => entry.member === member)?.posts ?? ""}개로 ${prize.rank}위 · 누적액 위에 추가 지급`} style={{ fontSize: 11, fontWeight: 800, color: "#fde68a", background: "#422006", border: "1px solid #a16207", borderRadius: 99, padding: "2px 9px", cursor: "help" }}>
+                              {RANK_BONUS_LABELS[prize.rank - 1]} +{prize.rankBonus.toLocaleString()}원
+                            </span>
+                          )}
                           {excludeBadge ? (
                             <span title="이 멤버의 누적액은 본인에게 지급하지 않고 상금 받는 다른 멤버에게 분배" style={{ fontSize: 12, fontWeight: 800, color: "#fbbf24", background: "#431407", border: "1px solid #92400e", borderRadius: 99, padding: "2px 9px", cursor: "help" }}>상금 제외</span>
                           ) : displayBonus > 0 && (
@@ -707,12 +731,17 @@ export default function StudyDashboard() {
                           상금 {prize.rawBonus.toLocaleString()}원 재분배 → 상금 받는 멤버에게 비례 분배
                         </div>
                       )}
-                      {useNewSettle && prize && !prize.excluded && prize.received > 0 && (
+                      {useNewSettle && prize && !prize.excluded && prize.rankBonus > 0 && (
+                        <div title={`원래 누적액 ${prize.rawBonus.toLocaleString()}원${prize.received > 0 ? ` + 분배 ${prize.received.toLocaleString()}원` : ""} + ${RANK_BONUS_LABELS[prize.rank - 1]} ${prize.rankBonus.toLocaleString()}원`} style={{ fontSize: 11, color: "#a5b4fc", fontWeight: 700, marginBottom: 8, cursor: "help" }}>
+                          누적액 {prize.rawBonus.toLocaleString()}원{prize.received > 0 ? ` + 분배 ${prize.received.toLocaleString()}원` : ""} + {RANK_BONUS_LABELS[prize.rank - 1]} {prize.rankBonus.toLocaleString()}원
+                        </div>
+                      )}
+                      {useNewSettle && prize && !prize.excluded && prize.rankBonus <= 0 && prize.received > 0 && (
                         <div title={`원래 누적액 ${prize.rawBonus.toLocaleString()}원 + 분배 ${prize.received.toLocaleString()}원`} style={{ fontSize: 11, color: "#a5b4fc", fontWeight: 700, marginBottom: 8, cursor: "help" }}>
                           분배 +{prize.received.toLocaleString()}원 포함 · 원래 {prize.rawBonus.toLocaleString()}원
                         </div>
                       )}
-                      {!(useNewSettle && prize && (excludeBadge || prize.received > 0)) && <div style={{ height: 4 }} />}
+                      {!(useNewSettle && prize && detailLine) && <div style={{ height: 4 }} />}
                       <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
                         {details.map(({ week, count, fine: wf }) => {
                           const s = STATUS[count];
